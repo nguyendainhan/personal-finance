@@ -2,16 +2,14 @@ import { useState, useEffect } from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
 
 const navItems = [
-  { path: '/', label: 'Tổng quan', shortLabel: 'Tổng quan', icon: '📊', showInBottomNav: true },
-  { path: '/transactions', label: 'Giao dịch', shortLabel: 'Giao dịch', icon: '💳', showInBottomNav: true },
-  { path: '/wallets', label: 'Ví tiền', shortLabel: 'Ví tiền', icon: '🏦', showInBottomNav: true },
-  { path: '/debts', label: 'Vay & Cho mượn', shortLabel: 'Vay/Mượn', icon: '🤝', showInBottomNav: true },
-  { path: '/budgets', label: 'Ngân sách', shortLabel: 'Ngân sách', icon: '📈', showInBottomNav: true },
-  { path: '/plans', label: 'Tiết kiệm', shortLabel: 'Tiết kiệm', icon: '💰', showInBottomNav: false },
-  { path: '/categories', label: 'Danh mục', shortLabel: 'Danh mục', icon: '🗂️', showInBottomNav: false },
+  { path: '/', label: 'Tổng quan', shortLabel: 'Tổng quan', icon: '📊' },
+  { path: '/transactions', label: 'Giao dịch', shortLabel: 'Giao dịch', icon: '💳' },
+  { path: '/wallets', label: 'Ví tiền', shortLabel: 'Ví tiền', icon: '🏦' },
+  { path: '/debts', label: 'Vay & Cho mượn', shortLabel: 'Vay/Mượn', icon: '🤝' },
+  { path: '/budgets', label: 'Ngân sách', shortLabel: 'Ngân sách', icon: '📈' },
+  { path: '/plans', label: 'Tiết kiệm', shortLabel: 'Tiết kiệm', icon: '💰' },
+  { path: '/categories', label: 'Danh mục', shortLabel: 'Danh mục', icon: '🗂️' },
 ];
-
-const bottomNavItems = navItems.filter((item) => item.showInBottomNav);
 
 const Layout = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -211,22 +209,22 @@ const Layout = () => {
           <Outlet /> 
         </main>
 
-        {/* Thanh điều hướng dưới đáy (Bottom Navigation) cho Điện thoại - 5 tab chính gọn gàng */}
-        <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 flex justify-around items-center h-16 px-1 z-40 shadow-[0_-2px_10px_rgba(0,0,0,0.04)]">
-          {bottomNavItems.map((item) => {
+        {/* Thanh điều hướng dưới đáy (Bottom Navigation) cho Điện thoại - hiển thị đủ cả 7 mục */}
+        <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 flex items-center h-16 px-0.5 z-40 shadow-[0_-2px_10px_rgba(0,0,0,0.04)] overflow-x-auto">
+          {navItems.map((item) => {
             const active = isActive(item.path);
             return (
               <Link
                 key={item.path}
                 to={item.path}
-                className={`flex flex-col items-center justify-center flex-1 py-1 rounded-lg transition ${
+                className={`flex flex-col items-center justify-center flex-1 min-w-[52px] py-1 px-0.5 rounded-lg transition shrink-0 ${
                   active ? 'text-blue-600 font-semibold' : 'text-gray-500 hover:text-gray-800'
                 }`}
               >
-                <span className={`text-lg leading-none mb-1 ${active ? 'scale-110' : ''} transition-transform`}>
+                <span className={`text-base leading-none mb-1 ${active ? 'scale-110' : ''} transition-transform`}>
                   {item.icon}
                 </span>
-                <span className="text-[11px] tracking-tight truncate max-w-[68px]">
+                <span className="text-[9.5px] leading-tight tracking-tight truncate max-w-[54px]">
                   {item.shortLabel}
                 </span>
               </Link>
