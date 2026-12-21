@@ -273,7 +273,7 @@ const createTransaction = async (req, res) => {
     }
 };
 
-// --- HÀM XÓA GIAO DỊCH (TỰ ĐỘNG HOÀN TIỀN ĐÚNG NGOẠI TỆ) ---
+// --- HÀM XÓA GIAO DỊCH (HỖ TRỢ TÙY CHỌN HOÀN TIỀN KHI NHẬP SAI) ---
 const deleteTransaction = async (req, res) => {
     await ensureToAmountColumn();
     const connection = await pool.getConnection();
@@ -281,6 +281,7 @@ const deleteTransaction = async (req, res) => {
         await connection.beginTransaction();
         const transactionId = req.params.id; 
         const userId = req.user.id;
+        const shouldRefund = req.query.refund !== 'false';
 
         // 1. Tìm giao dịch cũ để biết số tiền cần hoàn lại
         const [txs] = await connection.query('SELECT * FROM transactions WHERE id = ? AND user_id = ?', [transactionId, userId]);
@@ -290,15 +291,19 @@ const deleteTransaction = async (req, res) => {
         }
         const tx = txs[0];
 
-        // 2. Thu hồi tiền trả lại ví
-        if (tx.type === 'EXPENSE') {
-            await connection.query('UPDATE wallets SET balance = balance + ? WHERE id = ? AND user_id = ?', [tx.amount, tx.wallet_id, userId]);
-        } else if (tx.type === 'INCOME') {
-            await connection.query('UPDATE wallets SET balance = balance - ? WHERE id = ? AND user_id = ?', [tx.amount, tx.wallet_id, userId]);
-        } else if (tx.type === 'TRANSFER' && tx.to_wallet_id) {
-            const oldTargetAmount = tx.to_amount && Number(tx.to_amount) > 0 ? Number(tx.to_amount) : Number(tx.amount);
-            await connection.query('UPDATE wallets SET balance = balance + ? WHERE id = ? AND user_id = ?', [tx.amount, tx.wallet_id, userId]);
-            await connection.query('UPDATE wallets SET balance = balance - ? WHERE id = ? AND user_id = ?', [oldTargetAmount, tx.to_wallet_id, userId]);
+        // 2. Thu hồi tiền trả lại ví nếu người dùng đánh dấu nhập sai / yêu cầu hoàn tiền
+        let revertedToAmount = null;
+        if (shouldRefund) {
+            if (tx.type === 'EXPENSE') {
+                await connection.query('UPDATE wallets SET balance = balance + ? WHERE id = ? AND user_id = ?', [tx.amount, tx.wallet_id, userId]);
+            } else if (tx.type === 'INCOME') {
+                await connection.query('UPDATE wallets SET balance = balance - ? WHERE id = ? AND user_id = ?', [tx.amount, tx.wallet_id, userId]);
+            } else if (tx.type === 'TRANSFER' && tx.to_wallet_id) {
+                const oldTargetAmount = tx.to_amount && Number(tx.to_amount) > 0 ? Number(tx.to_amount) : Number(tx.amount);
+                revertedToAmount = oldTargetAmount;
+                await connection.query('UPDATE wallets SET balance = balance + ? WHERE id = ? AND user_id = ?', [tx.amount, tx.wallet_id, userId]);
+                await connection.query('UPDATE wallets SET balance = balance - ? WHERE id = ? AND user_id = ?', [oldTargetAmount, tx.to_wallet_id, userId]);
+            }
         }
 
         // 3. Tiến hành xóa lịch sử
@@ -306,7 +311,14 @@ const deleteTransaction = async (req, res) => {
 
         await connection.commit();
         connection.release();
-        res.status(200).json({ success: true, message: 'Đã xóa và hoàn tiền về ví thành công!' });
+        res.status(200).json({
+            success: true,
+            refunded: shouldRefund,
+            reverted_to_amount: revertedToAmount,
+            message: shouldRefund
+                ? 'Đã xóa và hoàn tiền về ví thành công!'
+                : 'Đã xóa lịch sử giao dịch (giữ nguyên số dư ví)!'
+        });
 
     } catch (error) {
         await connection.rollback();

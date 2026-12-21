@@ -57,6 +57,13 @@ const Transactions = () => {
   const [filterType, setFilterType] = useState('ALL');
   const [filterCategory, setFilterCategory] = useState('ALL');
 
+  // === TÍNH NĂNG TÍCH CHỌN NHẬP SAI & XÓA HOÀN TIỀN ĐẢM BẢO ===
+  const [selectedWrongIds, setSelectedWrongIds] = useState([]);
+  const [deleteTargetTx, setDeleteTargetTx] = useState(null); // Modal xác nhận xóa từng mục
+  const [deleteRefundChecked, setDeleteRefundChecked] = useState(true); // Mặc định tích "Nhập sai -> Hoàn lại tiền về ví"
+  const [deleting, setDeleting] = useState(false);
+  const [statusNotice, setStatusNotice] = useState('');
+
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [manualRateOrAmount, setManualRateOrAmount] = useState(false);
@@ -147,6 +154,7 @@ const Transactions = () => {
         }
 
         setTransactions(fetchedTxs);
+        setSelectedWrongIds([]);
         setWallets(fetchedWallets);
         if (fetchedWallets.length > 0 && !formData.wallet_id) {
           setFormData(prev => ({
@@ -167,6 +175,13 @@ const Transactions = () => {
 
     fetchData();
   }, [refreshTrigger, selectedMonth, selectedYear]);
+
+  // Tự ẩn thông báo sau 6 giây
+  useEffect(() => {
+    if (!statusNotice) return;
+    const timer = setTimeout(() => setStatusNotice(''), 6000);
+    return () => clearTimeout(timer);
+  }, [statusNotice]);
 
   const filteredCategories = categories.filter(cat => cat.type === formData.type);
   const selectedWalletObj = wallets.find(w => String(w.id) === String(formData.wallet_id));
@@ -195,9 +210,9 @@ const Transactions = () => {
   }, [formData.type, isCrossCurrencyTransfer, onlineUnitRate, targetCurrency, manualRateOrAmount]);
 
   // Lấy số tiền thực nhận và tỷ giá của 1 giao dịch chuyển khoản
-  const getTransferConversionInfo = (tx) => {
-    const fromWall = wallets.find(w => String(w.id) === String(tx.wallet_id));
-    const toWall = wallets.find(w => String(w.id) === String(tx.to_wallet_id));
+  const getTransferConversionInfo = (tx, walletList = wallets) => {
+    const fromWall = walletList.find(w => String(w.id) === String(tx.wallet_id));
+    const toWall = walletList.find(w => String(w.id) === String(tx.to_wallet_id));
     const fromCurr = tx.currency || fromWall?.currency || 'TWD';
     const toCurr = tx.to_currency || toWall?.currency || fromCurr;
     const rawAmt = Number(tx.amount);
@@ -286,6 +301,131 @@ const Transactions = () => {
     setFilterWallet('ALL');
     setFilterType('ALL');
     setFilterCategory('ALL');
+  };
+
+  // === CHỌN / BỎ CHỌN MỤC NHẬP SAI ===
+  const toggleWrongSelect = (txId) => {
+    setSelectedWrongIds((prev) =>
+      prev.includes(txId) ? prev.filter((id) => id !== txId) : [...prev, txId]
+    );
+  };
+
+  const allFilteredSelected =
+    filteredTransactions.length > 0 &&
+    filteredTransactions.every((tx) => selectedWrongIds.includes(tx.id));
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      setSelectedWrongIds([]);
+    } else {
+      setSelectedWrongIds(filteredTransactions.map((tx) => tx.id));
+    }
+  };
+
+  // === HÀM XÓA ĐẢM BẢO 100% ĐỐI SOÁT SỐ DƯ VÍ TRƯỚC & SAU KHI XÓA ===
+  const executeDeleteWithWalletSync = async (txList, shouldRefund) => {
+    if (!txList.length || deleting) return;
+    setDeleting(true);
+    try {
+      // 1. Lấy số dư thực tế mới nhất của toàn bộ ví TRƯỚC KHI XÓA
+      const beforeRes = await axios.get(`${API_BASE}/wallets`);
+      const walletsBefore = beforeRes.data?.success ? beforeRes.data.data : wallets;
+
+      const expectedBalanceByWallet = {};
+      const affectedWalletIds = new Set();
+      walletsBefore.forEach((w) => {
+        expectedBalanceByWallet[String(w.id)] = Number(w.balance);
+      });
+
+      // 2. Tính chính xác số dư ví kỳ vọng SAU KHI XÓA
+      const refundSummaryParts = [];
+      for (const tx of txList) {
+        const wId = String(tx.wallet_id);
+        affectedWalletIds.add(wId);
+        if (tx.to_wallet_id) affectedWalletIds.add(String(tx.to_wallet_id));
+
+        if (shouldRefund) {
+          const amt = Number(tx.amount);
+          const sourceW = walletsBefore.find((w) => String(w.id) === wId);
+          if (tx.type === 'EXPENSE') {
+            expectedBalanceByWallet[wId] = (expectedBalanceByWallet[wId] ?? 0) + amt;
+            if (sourceW) refundSummaryParts.push(`+${formatMoney(amt, sourceW.currency)} vào ${sourceW.name}`);
+          } else if (tx.type === 'INCOME') {
+            expectedBalanceByWallet[wId] = (expectedBalanceByWallet[wId] ?? 0) - amt;
+            if (sourceW) refundSummaryParts.push(`-${formatMoney(amt, sourceW.currency)} ở ${sourceW.name}`);
+          } else if (tx.type === 'TRANSFER' && tx.to_wallet_id) {
+            const toId = String(tx.to_wallet_id);
+            const targetW = walletsBefore.find((w) => String(w.id) === toId);
+            const { receivedAmount } = getTransferConversionInfo(tx, walletsBefore);
+            expectedBalanceByWallet[wId] = (expectedBalanceByWallet[wId] ?? 0) + amt;
+            expectedBalanceByWallet[toId] = (expectedBalanceByWallet[toId] ?? 0) - receivedAmount;
+            if (sourceW) refundSummaryParts.push(`+${formatMoney(amt, sourceW.currency)} về ${sourceW.name}`);
+            if (targetW) refundSummaryParts.push(`-${formatMoney(receivedAmount, targetW.currency)} từ ${targetW.name}`);
+          }
+        }
+      }
+
+      // 3. Xóa các giao dịch trên server
+      for (const tx of txList) {
+        await axios.delete(`${API_BASE}/transactions/${tx.id}?refund=${shouldRefund ? 'true' : 'false'}`);
+        localStorage.removeItem(`tx_to_amount_${tx.id}`);
+        localStorage.removeItem(`tx_rate_${tx.id}`);
+      }
+
+      // 4. Đọc lại số dư ví SAU KHI XÓA và tự động đồng bộ nếu bị lệch (đảm bảo 100% hoàn đúng tiền hoặc giữ nguyên ví)
+      const afterRes = await axios.get(`${API_BASE}/wallets`);
+      const walletsAfter = afterRes.data?.success ? afterRes.data.data : [];
+
+      for (const wId of affectedWalletIds) {
+        const actualW = walletsAfter.find((w) => String(w.id) === wId);
+        if (!actualW) continue;
+        const expectedBal = expectedBalanceByWallet[wId];
+        if (expectedBal !== undefined && Math.abs(Number(actualW.balance) - expectedBal) > 0.01) {
+          await axios.put(`${API_BASE}/wallets/${actualW.id}`, {
+            name: actualW.name,
+            balance: expectedBal,
+            currency: actualW.currency
+          });
+        }
+      }
+
+      setDeleteTargetTx(null);
+      setSelectedWrongIds([]);
+      setRefreshTrigger((prev) => prev + 1);
+
+      if (shouldRefund) {
+        const detailText = refundSummaryParts.length <= 2
+          ? ` (${refundSummaryParts.join(', ')})`
+          : '';
+        setStatusNotice(`✅ Đã xóa ${txList.length} giao dịch nhập sai và hoàn tiền về ví thành công${detailText}!`);
+      } else {
+        setStatusNotice(`✅ Đã xóa ${txList.length} dòng lịch sử giao dịch (giữ nguyên số dư các ví).`);
+      }
+    } catch (error) {
+      alert('Lỗi khi xóa: ' + (error.response?.data?.message || error.message));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  // Mở modal xác nhận xóa 1 dòng
+  const openDeleteModal = (tx) => {
+    setDeleteTargetTx(tx);
+    setDeleteRefundChecked(true); // Mặc định tích "Nhập sai -> Hoàn lại tiền về ví"
+  };
+
+  // Xóa hàng loạt các mục đã tích chọn "Nhập sai"
+  const handleBulkDeleteWrong = async (shouldRefund) => {
+    const targetList = transactions.filter((tx) => selectedWrongIds.includes(tx.id));
+    if (targetList.length === 0) return;
+
+    const msg = shouldRefund
+      ? `Xóa ${targetList.length} giao dịch đã đánh dấu "Nhập sai" và HOÀN LẠI TIỀN về ví tương ứng?`
+      : `Chỉ xóa ${targetList.length} dòng lịch sử này và GIỮ NGUYÊN số dư ví hiện tại?`;
+
+    if (window.confirm(msg)) {
+      await executeDeleteWithWalletSync(targetList, shouldRefund);
+    }
   };
 
   // ==========================================
@@ -582,34 +722,6 @@ const Transactions = () => {
     }
   };
 
-  const handleDelete = async (id) => {
-    if (window.confirm('Bạn có chắc chắn muốn xóa giao dịch này?')) {
-      try {
-        const tx = transactions.find(t => String(t.id) === String(id));
-        const res = await axios.delete(`${API_BASE}/transactions/${id}`);
-
-        if (tx && tx.type === 'TRANSFER' && tx.to_wallet_id && res.data?.reverted_to_amount === undefined) {
-          const fromWall = wallets.find(w => String(w.id) === String(tx.wallet_id));
-          const toWall = wallets.find(w => String(w.id) === String(tx.to_wallet_id));
-          if (fromWall && toWall && fromWall.currency !== toWall.currency) {
-            const { receivedAmount } = getTransferConversionInfo(tx);
-            const expectedRemaining = Math.max(0, Number(toWall.balance) - receivedAmount);
-            await axios.put(`${API_BASE}/wallets/${toWall.id}`, {
-              name: toWall.name,
-              balance: expectedRemaining,
-              currency: toWall.currency
-            });
-          }
-        }
-        localStorage.removeItem(`tx_to_amount_${id}`);
-        localStorage.removeItem(`tx_rate_${id}`);
-        setRefreshTrigger(prev => prev + 1);
-      } catch (error) {
-        alert('Lỗi khi xóa: ' + (error.response?.data?.message || error.message));
-      }
-    }
-  };
-
   // Hiển thị số tiền giao dịch (nếu chuyển khoản khác ngoại tệ thì hiện cả số tiền trừ, số tiền nhận và tỷ giá)
   const renderTransactionAmount = (tx) => {
     const fromWall = wallets.find(w => String(w.id) === String(tx.wallet_id));
@@ -638,6 +750,36 @@ const Transactions = () => {
       </span>
     );
   };
+
+  // Tính xem trước tác động số dư ví trong Modal xác nhận xóa
+  const deletePreview = useMemo(() => {
+    if (!deleteTargetTx) return null;
+    const sourceW = wallets.find(w => String(w.id) === String(deleteTargetTx.wallet_id));
+    const targetW = wallets.find(w => String(w.id) === String(deleteTargetTx.to_wallet_id));
+    const amt = Number(deleteTargetTx.amount);
+
+    if (!sourceW) return null;
+    const beforeSource = Number(sourceW.balance);
+    if (deleteTargetTx.type === 'EXPENSE') {
+      return {
+        summary: `Ví ${sourceW.name}: ${formatMoney(beforeSource, sourceW.currency)} ➔ ${formatMoney(beforeSource + amt, sourceW.currency)} (+${formatMoney(amt, sourceW.currency)})`
+      };
+    }
+    if (deleteTargetTx.type === 'INCOME') {
+      return {
+        summary: `Ví ${sourceW.name}: ${formatMoney(beforeSource, sourceW.currency)} ➔ ${formatMoney(beforeSource - amt, sourceW.currency)} (-${formatMoney(amt, sourceW.currency)})`
+      };
+    }
+    if (deleteTargetTx.type === 'TRANSFER' && targetW) {
+      const { receivedAmount } = getTransferConversionInfo(deleteTargetTx);
+      const beforeTarget = Number(targetW.balance);
+      return {
+        summary: `Ví ${sourceW.name} (+${formatMoney(amt, sourceW.currency)}) và Ví ${targetW.name} (-${formatMoney(receivedAmount, targetW.currency)})`,
+        beforeTarget
+      };
+    }
+    return null;
+  }, [deleteTargetTx, wallets]);
 
   return (
     <div>
@@ -700,6 +842,14 @@ const Transactions = () => {
           </button>
         </div>
       </div>
+
+      {/* THÔNG BÁO KẾT QUẢ HOÀN TIỀN */}
+      {statusNotice && (
+        <div className="mb-4 bg-green-50 border border-green-200 text-green-800 px-4 py-3 rounded-xl text-sm font-medium flex items-center justify-between gap-2 shadow-xs">
+          <span>{statusNotice}</span>
+          <button onClick={() => setStatusNotice('')} className="text-green-600 hover:text-green-800 font-bold">✕</button>
+        </div>
+      )}
 
       {/* --- THANH TÌM KIẾM & LỌC NHANH --- */}
       <div className="bg-white p-3.5 sm:p-4 rounded-xl shadow-xs border border-gray-100 mb-4">
@@ -771,6 +921,37 @@ const Transactions = () => {
           </div>
         )}
       </div>
+
+      {/* --- THANH THAO TÁC KHI ĐÃ TÍCH CHỌN CÁC MỤC NHẬP SAI --- */}
+      {selectedWrongIds.length > 0 && (
+        <div className="mb-4 bg-red-50 border border-red-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="text-sm text-red-900">
+            Đã tích chọn <strong className="text-red-600">{selectedWrongIds.length}</strong> mục nhập sai
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              disabled={deleting}
+              onClick={() => handleBulkDeleteWrong(true)}
+              className="flex-1 sm:flex-none bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-lg transition shadow-xs"
+            >
+              {deleting ? 'Đang xử lý...' : '🔄 Xóa & Hoàn tiền về ví'}
+            </button>
+            <button
+              disabled={deleting}
+              onClick={() => handleBulkDeleteWrong(false)}
+              className="flex-1 sm:flex-none bg-white hover:bg-gray-100 border border-gray-300 text-gray-700 text-xs sm:text-sm font-medium px-3 py-2 rounded-lg transition"
+            >
+              Chỉ xóa lịch sử
+            </button>
+            <button
+              onClick={() => setSelectedWrongIds([])}
+              className="text-xs sm:text-sm text-gray-500 hover:text-gray-800 px-2 py-2"
+            >
+              Bỏ chọn
+            </button>
+          </div>
+        </div>
+      )}
       
       {/* --- PHẦN DANH SÁCH GIAO DỊCH --- */}
       <div className="bg-white rounded-xl shadow-xs border border-gray-100 overflow-hidden">
@@ -788,11 +969,27 @@ const Transactions = () => {
             <div className="divide-y divide-gray-100 md:hidden">
               {filteredTransactions.map((tx) => {
                 const { cleanNote } = parseNoteMeta(tx.note);
+                const isMarkedWrong = selectedWrongIds.includes(tx.id);
                 return (
-                  <div key={tx.id} className="p-4 flex items-start justify-between gap-3 hover:bg-gray-50 transition">
-                    <div className="flex items-start gap-3 min-w-0">
+                  <div
+                    key={tx.id}
+                    className={`p-4 flex items-start justify-between gap-2.5 transition ${
+                      isMarkedWrong ? 'bg-red-50/60' : 'hover:bg-gray-50'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <label className="flex flex-col items-center pt-1 cursor-pointer shrink-0" title="Tích chọn nhập sai">
+                        <input
+                          type="checkbox"
+                          className="w-4 h-4 accent-red-600 cursor-pointer"
+                          checked={isMarkedWrong}
+                          onChange={() => toggleWrongSelect(tx.id)}
+                        />
+                        <span className="text-[9px] text-gray-400 mt-0.5">Sai</span>
+                      </label>
+
                       <div
-                        className="w-10 h-10 rounded-full flex items-center justify-center text-lg shrink-0"
+                        className="w-9 h-9 rounded-full flex items-center justify-center text-base shrink-0"
                         style={{ backgroundColor: `${tx.category_color || '#3b82f6'}18` }}
                       >
                         {tx.type === 'TRANSFER' ? '⇄' : renderIcon(tx.category_icon)}
@@ -825,7 +1022,7 @@ const Transactions = () => {
                           ✏️
                         </button>
                         <button
-                          onClick={() => handleDelete(tx.id)}
+                          onClick={() => openDeleteModal(tx)}
                           className="p-1.5 rounded-md bg-gray-50 text-gray-500 hover:text-red-600 active:bg-red-50 text-xs"
                           aria-label="Xóa"
                         >
@@ -843,6 +1040,17 @@ const Transactions = () => {
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-gray-50 text-gray-600 border-b">
+                    <th className="p-4 font-medium whitespace-nowrap w-24 text-center">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer text-xs text-gray-500">
+                        <input
+                          type="checkbox"
+                          className="w-4 h-4 accent-red-600 cursor-pointer"
+                          checked={allFilteredSelected}
+                          onChange={toggleSelectAllFiltered}
+                        />
+                        <span>Nhập sai</span>
+                      </label>
+                    </th>
                     <th className="p-4 font-medium whitespace-nowrap">Ngày</th>
                     <th className="p-4 font-medium whitespace-nowrap">Danh mục</th>
                     <th className="p-4 font-medium whitespace-nowrap">Ví</th>
@@ -854,8 +1062,21 @@ const Transactions = () => {
                 <tbody>
                   {filteredTransactions.map((tx) => {
                     const { cleanNote } = parseNoteMeta(tx.note);
+                    const isMarkedWrong = selectedWrongIds.includes(tx.id);
                     return (
-                      <tr key={tx.id} className="border-b hover:bg-gray-50 transition">
+                      <tr
+                        key={tx.id}
+                        className={`border-b transition ${isMarkedWrong ? 'bg-red-50/70' : 'hover:bg-gray-50'}`}
+                      >
+                        <td className="p-4 text-center">
+                          <input
+                            type="checkbox"
+                            className="w-4 h-4 accent-red-600 cursor-pointer"
+                            checked={isMarkedWrong}
+                            onChange={() => toggleWrongSelect(tx.id)}
+                            title="Tích chọn nếu giao dịch này bị nhập sai để xóa và hoàn tiền"
+                          />
+                        </td>
                         <td className="p-4 text-gray-700 whitespace-nowrap">
                           {new Date(tx.transaction_date).toLocaleDateString('zh-TW')}
                         </td>
@@ -876,7 +1097,7 @@ const Transactions = () => {
                         </td>
                         <td className="p-4 text-center whitespace-nowrap">
                           <button onClick={() => handleEdit(tx)} className="text-gray-400 hover:text-blue-500 transition mr-3">✏️</button>
-                          <button onClick={() => handleDelete(tx.id)} className="text-gray-400 hover:text-red-500 transition">🗑️</button>
+                          <button onClick={() => openDeleteModal(tx)} className="text-gray-400 hover:text-red-500 transition">🗑️</button>
                         </td>
                       </tr>
                     );
@@ -888,7 +1109,85 @@ const Transactions = () => {
         )}
       </div>
 
-      {/* --- MODAL FORM --- */}
+      {/* --- MODAL XÁC NHẬN XÓA + TÍCH CHỌN NHẬP SAI HOÀN TIỀN --- */}
+      {deleteTargetTx && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl p-5 sm:p-6 w-full max-w-md shadow-2xl">
+            <h3 className="text-lg sm:text-xl font-bold text-gray-800 mb-2">Xác nhận xóa giao dịch</h3>
+            <div className="bg-gray-50 rounded-xl p-3.5 mb-4 text-sm space-y-1 border border-gray-100">
+              <div className="flex justify-between">
+                <span className="text-gray-500">Danh mục:</span>
+                <strong className="text-gray-800">
+                  {deleteTargetTx.type === 'TRANSFER' ? 'Chuyển khoản' : (deleteTargetTx.category_name || 'Khác')}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-500">Ví:</span>
+                <span className="text-gray-700 font-medium">
+                  {deleteTargetTx.wallet_name}{deleteTargetTx.to_wallet_name ? ` ➔ ${deleteTargetTx.to_wallet_name}` : ''}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-500">Số tiền:</span>
+                <strong className={deleteTargetTx.type === 'EXPENSE' ? 'text-red-600' : 'text-green-600'}>
+                  {formatMoney(deleteTargetTx.amount, deleteTargetTx.currency)}
+                </strong>
+              </div>
+            </div>
+
+            {/* Ô TÍCH ĐÁNH DẤU NHẬP SAI ĐỂ HOÀN TIỀN */}
+            <label
+              className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition mb-4 ${
+                deleteRefundChecked
+                  ? 'bg-green-50 border-green-300'
+                  : 'bg-gray-50 border-gray-200'
+              }`}
+            >
+              <input
+                type="checkbox"
+                className="mt-1 w-4 h-4 accent-green-600"
+                checked={deleteRefundChecked}
+                onChange={(e) => setDeleteRefundChecked(e.target.checked)}
+              />
+              <div className="text-xs sm:text-sm">
+                <p className="font-bold text-gray-800">
+                  🔄 Giao dịch bị nhập sai — Hoàn lại tiền về ví
+                </p>
+                {deleteRefundChecked && deletePreview ? (
+                  <p className="text-xs text-green-700 mt-1 font-medium">
+                    {deletePreview.summary}
+                  </p>
+                ) : (
+                  <p className="text-xs text-gray-500 mt-1">
+                    Nếu bỏ tích: chỉ xóa dòng lịch sử này và <strong>giữ nguyên số dư ví hiện tại</strong>.
+                  </p>
+                )}
+              </div>
+            </label>
+
+            <div className="flex gap-3">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTargetTx(null)}
+                className="flex-1 px-4 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg font-medium"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => executeDeleteWithWalletSync([deleteTargetTx], deleteRefundChecked)}
+                className="flex-1 px-4 py-2.5 bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white rounded-lg font-semibold"
+              >
+                {deleting ? 'Đang xóa...' : (deleteRefundChecked ? 'Xóa & Hoàn tiền' : 'Chỉ xóa lịch sử')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* --- MODAL FORM THÊM / SỬA --- */}
       {isModalOpen && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50 overflow-y-auto">
           <div className="bg-white rounded-2xl p-5 sm:p-6 w-full max-w-md shadow-2xl my-auto">
