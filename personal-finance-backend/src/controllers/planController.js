@@ -17,7 +17,7 @@ const addSaving = async (req, res) => {
         const userId = req.user.id;
         await pool.query(
             "INSERT INTO savings (name, target_amount, target_date, user_id) VALUES (?, ?, ?, ?)", 
-            [name, target_amount, target_date, userId]
+            [name, target_amount, target_date || null, userId]
         );
         res.json({ success: true, message: "Thêm mục tiêu tiết kiệm thành công" });
     } catch (error) {
@@ -72,7 +72,7 @@ const addDebt = async (req, res) => {
         const userId = req.user.id;
         await pool.query(
             "INSERT INTO debts (name, type, total_amount, due_date, user_id) VALUES (?, ?, ?, ?, ?)", 
-            [name, type, total_amount, due_date, userId]
+            [name, type, total_amount, due_date || null, userId]
         );
         res.json({ success: true, message: "Thêm khoản nợ thành công" });
     } catch (error) {

@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import axios from 'axios';
 import { PieChart, Pie, Cell, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 
@@ -9,6 +10,12 @@ const FALLBACK_COLORS = [
   '#8b5cf6', '#ec4899', '#06b6d4', '#f97316'
 ];
 
+const DEBT_META_REGEX = /\s*\[M:([A-Z]{3})\|([^|\]]*)\|([^\]]*)\]$/;
+const getDebtCurrency = (rawName) => {
+  const match = String(rawName || '').match(DEBT_META_REGEX);
+  return match?.[1] || 'TWD';
+};
+
 const formatMoney = (amount, currency = 'TWD') => {
   if (currency === 'VND') return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(amount);
   if (currency === 'USD') return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount);
@@ -18,32 +25,41 @@ const formatMoney = (amount, currency = 'TWD') => {
 const Dashboard = () => {
   const [wallets, setWallets] = useState([]);
   const [transactions, setTransactions] = useState([]);
+  const [debts, setDebts] = useState([]);
   const [loading, setLoading] = useState(true);
 
   const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth() + 1);
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
 
   // === TÍNH NĂNG TỶ GIÁ NGOẠI TỆ ===
-  const [rates, setRates] = useState({});
+  const [onlineRates, setOnlineRates] = useState({ TWD: 1, VND: 780, USD: 0.031 });
   const [baseCurrency, setBaseCurrency] = useState('TWD'); // Mặc định quy đổi tất cả ra Đài tệ
 
   const [aiResponse, setAiResponse] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
 
+  const customVndRate = Number(localStorage.getItem('custom_twd_vnd_rate'));
+  const rates = useMemo(() => ({
+    ...onlineRates,
+    VND: customVndRate > 0 ? customVndRate : (onlineRates.VND || 780)
+  }), [onlineRates, customVndRate]);
+
   useEffect(() => {
     const fetchDashboardData = async () => {
       setLoading(true);
       try {
-        // Tải Ví, Giao dịch và Tỷ giá cùng 1 lúc
-        const [walletsRes, txRes, ratesRes] = await Promise.all([
+        // Tải Ví, Giao dịch, Sổ nợ và Tỷ giá cùng 1 lúc
+        const [walletsRes, txRes, debtsRes, ratesRes] = await Promise.all([
           axios.get(`${API_BASE}/wallets`),
           axios.get(`${API_BASE}/transactions?month=${selectedMonth}&year=${selectedYear}`),
-          fetch('https://api.exchangerate-api.com/v4/latest/TWD').then(res => res.json())
+          axios.get(`${API_BASE}/plans/debts`).catch(() => ({ data: { success: false, data: [] } })),
+          fetch('https://api.exchangerate-api.com/v4/latest/TWD').then(res => res.json()).catch(() => ({}))
         ]);
 
         if (walletsRes.data.success) setWallets(walletsRes.data.data);
         if (txRes.data.success) setTransactions(txRes.data.data);
-        if (ratesRes.rates) setRates(ratesRes.rates);
+        if (debtsRes.data?.success) setDebts(debtsRes.data.data);
+        if (ratesRes?.rates) setOnlineRates(ratesRes.rates);
 
         setAiResponse('');
       } catch (error) {
@@ -57,10 +73,12 @@ const Dashboard = () => {
   }, [selectedMonth, selectedYear]);
 
   // === TÍNH TOÁN QUY ĐỔI TỰ ĐỘNG BẰNG USEMEMO ===
-  const { grandTotal, totalIncome, totalExpense, chartData } = useMemo(() => {
-    if (!rates[baseCurrency]) return { grandTotal: 0, totalIncome: 0, totalExpense: 0, chartData: [] };
+  const { grandTotal, totalIncome, totalExpense, totalLend, totalBorrow, chartData } = useMemo(() => {
+    if (!rates[baseCurrency]) {
+      return { grandTotal: 0, totalIncome: 0, totalExpense: 0, totalLend: 0, totalBorrow: 0, chartData: [] };
+    }
 
-    // 1. Tính tổng tài sản đã quy đổi
+    // 1. Tính tổng tài sản trong các ví đã quy đổi
     let grandTotal = 0;
     wallets.forEach(w => {
       const curr = w.currency || 'TWD';
@@ -79,7 +97,6 @@ const Dashboard = () => {
       const curr = tx.currency || 'TWD';
       const rawAmount = Number(tx.amount);
       
-      // Quy đổi tiền giao dịch sang tiền gốc (baseCurrency)
       let convertedAmount = 0;
       if (rates[curr]) {
         convertedAmount = (rawAmount / rates[curr]) * rates[baseCurrency];
@@ -102,13 +119,30 @@ const Dashboard = () => {
       }
     });
 
+    // 3. Tính Tổng đang cho mượn / đang đi vay (không cộng vào chi tiêu tháng)
+    let totalLend = 0;
+    let totalBorrow = 0;
+    debts.forEach(d => {
+      if (d.status === 'COMPLETED') return;
+      const remaining = Math.max(0, Number(d.total_amount || 0) - Number(d.paid_amount || 0));
+      if (remaining <= 0) return;
+      const curr = getDebtCurrency(d.name);
+      const converted = rates[curr] ? (remaining / rates[curr]) * rates[baseCurrency] : remaining;
+      if (d.type === 'LEND') totalLend += converted;
+      else totalBorrow += converted;
+    });
+
+    const sortedChartData = Object.values(expensesByCategory).sort((a, b) => b.value - a.value);
+
     return {
       grandTotal,
       totalIncome,
       totalExpense,
-      chartData: Object.values(expensesByCategory)
+      totalLend,
+      totalBorrow,
+      chartData: sortedChartData
     };
-  }, [wallets, transactions, rates, baseCurrency]);
+  }, [wallets, transactions, debts, rates, baseCurrency]);
 
   const handleAskAI = async () => {
     setAiLoading(true);
@@ -172,39 +206,82 @@ const Dashboard = () => {
          <div className="text-center mt-10 text-gray-500">Đang tải dữ liệu và cập nhật tỷ giá...</div>
       ) : (
         <>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-6 mb-6 sm:mb-8">
-            <div className="bg-white p-4 sm:p-6 rounded-xl shadow-xs border border-gray-100 border-l-4 border-l-blue-500">
-              <p className="text-gray-500 text-xs sm:text-sm font-medium mb-1">Tổng tài sản quy đổi</p>
-              <p className="text-2xl sm:text-3xl font-bold text-gray-800 break-words">{formatMoney(grandTotal, baseCurrency)}</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 mb-6 sm:mb-8">
+            <div className="bg-white p-4 sm:p-5 rounded-xl shadow-xs border border-gray-100 border-l-4 border-l-blue-500">
+              <p className="text-gray-500 text-xs sm:text-sm font-medium mb-1">Tổng tài sản trong ví</p>
+              <p className="text-2xl sm:text-2xl font-bold text-gray-800 break-words">{formatMoney(grandTotal, baseCurrency)}</p>
             </div>
-            <div className="bg-white p-4 sm:p-6 rounded-xl shadow-xs border border-gray-100 border-l-4 border-l-green-500">
-              <p className="text-gray-500 text-xs sm:text-sm font-medium mb-1">Thu nhập trong tháng</p>
-              <p className="text-2xl sm:text-3xl font-bold text-green-600 break-words">{formatMoney(totalIncome, baseCurrency)}</p>
+            <div className="bg-white p-4 sm:p-5 rounded-xl shadow-xs border border-gray-100 border-l-4 border-l-green-500">
+              <p className="text-gray-500 text-xs sm:text-sm font-medium mb-1">Thu nhập tháng {selectedMonth}</p>
+              <p className="text-2xl sm:text-2xl font-bold text-green-600 break-words">{formatMoney(totalIncome, baseCurrency)}</p>
             </div>
-            <div className="bg-white p-4 sm:p-6 rounded-xl shadow-xs border border-gray-100 border-l-4 border-l-red-500">
-              <p className="text-gray-500 text-xs sm:text-sm font-medium mb-1">Chi tiêu trong tháng</p>
-              <p className="text-2xl sm:text-3xl font-bold text-red-500 break-words">{formatMoney(totalExpense, baseCurrency)}</p>
+            <div className="bg-white p-4 sm:p-5 rounded-xl shadow-xs border border-gray-100 border-l-4 border-l-red-500">
+              <p className="text-gray-500 text-xs sm:text-sm font-medium mb-1">Chi tiêu tháng {selectedMonth}</p>
+              <p className="text-2xl sm:text-2xl font-bold text-red-500 break-words">{formatMoney(totalExpense, baseCurrency)}</p>
             </div>
+            <Link
+              to="/debts"
+              className="bg-white p-4 sm:p-5 rounded-xl shadow-xs border border-gray-100 border-l-4 border-l-amber-500 hover:shadow-md transition block"
+            >
+              <div className="flex items-center justify-between mb-1">
+                <p className="text-gray-500 text-xs sm:text-sm font-medium">🤝 Sổ Vay & Cho mượn</p>
+                <span className="text-xs text-blue-600 font-medium">Chi tiết →</span>
+              </div>
+              <div className="space-y-0.5 text-sm">
+                <p className="flex justify-between">
+                  <span className="text-gray-500">Cho mượn:</span>
+                  <strong className="text-amber-600">{formatMoney(totalLend, baseCurrency)}</strong>
+                </p>
+                <p className="flex justify-between">
+                  <span className="text-gray-500">Đang vay:</span>
+                  <strong className="text-rose-600">{formatMoney(totalBorrow, baseCurrency)}</strong>
+                </p>
+              </div>
+            </Link>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6 mb-6 sm:mb-8">
-            {/* CỘT 1: BIỂU ĐỒ */}
+            {/* CỘT 1: BIỂU ĐỒ + CHI TIẾT TỪNG DANH MỤC */}
             <div className="bg-white p-4 sm:p-6 rounded-xl shadow-xs border border-gray-100">
               <h3 className="text-lg sm:text-xl font-semibold text-gray-700 mb-4 sm:mb-6">Cơ cấu chi tiêu tháng {selectedMonth}/{selectedYear}</h3>
               {chartData.length > 0 ? (
-                <div className="h-64 sm:h-80">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie data={chartData} cx="50%" cy="50%" innerRadius={60} outerRadius={95} paddingAngle={5} dataKey="value">
-                        {chartData.map((entry, index) => (
-                          <Cell key={`cell-${index}`} fill={entry.color} />
-                        ))}
-                      </Pie>
-                      <Tooltip formatter={(value) => formatMoney(value, baseCurrency)} />
-                      <Legend verticalAlign="bottom" height={36} />
-                    </PieChart>
-                  </ResponsiveContainer>
-                </div>
+                <>
+                  <div className="h-64 sm:h-72">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie data={chartData} cx="50%" cy="50%" innerRadius={58} outerRadius={92} paddingAngle={5} dataKey="value">
+                          {chartData.map((entry, index) => (
+                            <Cell key={`cell-${index}`} fill={entry.color} />
+                          ))}
+                        </Pie>
+                        <Tooltip formatter={(value) => formatMoney(value, baseCurrency)} />
+                        <Legend verticalAlign="bottom" height={36} />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  </div>
+
+                  {/* Bảng chi tiết số tiền theo từng danh mục để dễ kiểm tra */}
+                  <div className="mt-4 pt-4 border-t border-gray-100 space-y-2">
+                    {chartData.map((item) => {
+                      const pct = totalExpense > 0 ? ((item.value / totalExpense) * 100).toFixed(1) : 0;
+                      return (
+                        <div key={item.name} className="flex items-center justify-between text-xs sm:text-sm">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-3 h-3 rounded-full shrink-0"
+                              style={{ backgroundColor: item.color }}
+                            />
+                            <span className="text-gray-700 truncate font-medium">{item.name}</span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-gray-400 text-xs">{pct}%</span>
+                            <span className="font-bold text-gray-800">{formatMoney(item.value, baseCurrency)}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
               ) : (
                 <div className="h-40 flex items-center justify-center text-gray-400 text-sm sm:text-base">
                   Tháng này bạn chưa có khoản chi tiêu nào

@@ -6,6 +6,7 @@ import Layout from './components/Layout';
 import Dashboard from './pages/Dashboard';
 import Transactions from './pages/Transactions';
 import Wallets from './pages/Wallets';
+import Debts from './pages/Debts';
 import Budgets from './pages/Budgets';
 import Plans from './pages/Plans';
 import Auth from './pages/Auth'; 
@@ -64,6 +65,7 @@ function App() {
           <Route index element={<Dashboard />} />
           <Route path="transactions" element={<Transactions />} />
           <Route path="wallets" element={<Wallets />} />
+          <Route path="debts" element={<Debts />} />
           <Route path="budgets" element={<Budgets />} />
           <Route path="plans" element={<Plans />} />
           <Route path="categories" element={<Categories />} />

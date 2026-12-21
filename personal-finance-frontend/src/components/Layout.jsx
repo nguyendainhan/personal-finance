@@ -2,13 +2,16 @@ import { useState, useEffect } from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
 
 const navItems = [
-  { path: '/', label: 'Tổng quan', shortLabel: 'Tổng quan', icon: '📊' },
-  { path: '/transactions', label: 'Giao dịch', shortLabel: 'Giao dịch', icon: '💳' },
-  { path: '/wallets', label: 'Ví tiền', shortLabel: 'Ví tiền', icon: '🏦' },
-  { path: '/budgets', label: 'Ngân sách', shortLabel: 'Ngân sách', icon: '📈' },
-  { path: '/plans', label: 'Kế hoạch', shortLabel: 'Kế hoạch', icon: '💡' },
-  { path: '/categories', label: 'Danh mục', shortLabel: 'Danh mục', icon: '🗂️' },
+  { path: '/', label: 'Tổng quan', shortLabel: 'Tổng quan', icon: '📊', showInBottomNav: true },
+  { path: '/transactions', label: 'Giao dịch', shortLabel: 'Giao dịch', icon: '💳', showInBottomNav: true },
+  { path: '/wallets', label: 'Ví tiền', shortLabel: 'Ví tiền', icon: '🏦', showInBottomNav: true },
+  { path: '/debts', label: 'Vay & Cho mượn', shortLabel: 'Vay/Mượn', icon: '🤝', showInBottomNav: true },
+  { path: '/budgets', label: 'Ngân sách', shortLabel: 'Ngân sách', icon: '📈', showInBottomNav: true },
+  { path: '/plans', label: 'Tiết kiệm', shortLabel: 'Tiết kiệm', icon: '💰', showInBottomNav: false },
+  { path: '/categories', label: 'Danh mục', shortLabel: 'Danh mục', icon: '🗂️', showInBottomNav: false },
 ];
+
+const bottomNavItems = navItems.filter((item) => item.showInBottomNav);
 
 const Layout = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -208,9 +211,9 @@ const Layout = () => {
           <Outlet /> 
         </main>
 
-        {/* Thanh điều hướng dưới đáy (Bottom Navigation) cho Điện thoại */}
+        {/* Thanh điều hướng dưới đáy (Bottom Navigation) cho Điện thoại - 5 tab chính gọn gàng */}
         <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 flex justify-around items-center h-16 px-1 z-40 shadow-[0_-2px_10px_rgba(0,0,0,0.04)]">
-          {navItems.map((item) => {
+          {bottomNavItems.map((item) => {
             const active = isActive(item.path);
             return (
               <Link
@@ -223,7 +226,7 @@ const Layout = () => {
                 <span className={`text-lg leading-none mb-1 ${active ? 'scale-110' : ''} transition-transform`}>
                   {item.icon}
                 </span>
-                <span className="text-[10px] tracking-tight truncate max-w-[56px]">
+                <span className="text-[11px] tracking-tight truncate max-w-[68px]">
                   {item.shortLabel}
                 </span>
               </Link>
