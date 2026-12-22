@@ -5,6 +5,7 @@ const cors = require('cors');
 const app = express();
 
 const { verifyToken } = require('./src/middleware/authMiddleware.js');
+const { initDatabase } = require('./src/config/initDb');
 
 // Middleware chung
 app.use(cors());
@@ -19,15 +20,14 @@ app.use('/api/budgets', verifyToken, require('./src/routes/budgetRoutes'));
 app.use('/api/ai', verifyToken, require('./src/routes/aiRoutes'));
 app.use('/api/plans', verifyToken, require('./src/routes/planRoutes'));
 
-// Test DB Connection
-const pool = require('./src/config/database');
-pool.query('SELECT 1 + 1 AS solution')
-    .then(() => console.log('✅ Connected to MySQL Database'))
-    .catch(err => console.error('❌ Database connection error:', err));
+// Tự động kết nối & khởi tạo Database + các bảng khi chạy server mới (hỗ trợ TiDB Cloud / MySQL)
+initDatabase()
+    .then(() => console.log('✅ Connected & initialized MySQL/TiDB Database'))
+    .catch(err => console.error('❌ Database initialization error:', err));
 
 // Route cơ bản
 app.get('/', (req, res) => {
-    res.json({ message: 'Welcome to IceStore Finance API', version: '2.2.0' });
+    res.json({ message: 'Welcome to IceStore Finance API', version: '2.3.0' });
 });
 
 const PORT = process.env.PORT || 5000;
