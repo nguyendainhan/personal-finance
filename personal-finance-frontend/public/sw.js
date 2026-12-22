@@ -1,4 +1,4 @@
-const CACHE_NAME = 'icestore-finance-v9';
+const CACHE_NAME = 'icestore-finance-v10';
 const STATIC_ASSETS = ['/', '/index.html', '/manifest.json', '/pwa-icon.svg'];
 
 self.addEventListener('install', (event) => {
